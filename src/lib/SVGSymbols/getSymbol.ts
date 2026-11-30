@@ -191,9 +191,12 @@ export async function getSymbol({
 	const source = await loadSource(symbolFileName(index, variant, closestSize(width)));
 
 	// Recolour first, as plain strings, then parse for the sizing.
+	// The outline goes first: if the colour went first, a `colour` of 'white' would match the
+	// outline placeholder and turn black too. The outline is only ever white or black, so it can't
+	// match SOURCE_COLOUR.
 	const recoloured = source
-		.replaceAll(SOURCE_COLOUR, colour)
-		.replaceAll(SOURCE_STROKE, `"${STROKE_BY_SCHEME[scheme]}"`);
+		.replaceAll(SOURCE_STROKE, `"${STROKE_BY_SCHEME[scheme]}"`)
+		.replaceAll(SOURCE_COLOUR, colour);
 	const svg = new DOMParser().parseFromString(recoloured, 'image/svg+xml').documentElement;
 
 	// The shapes scale to any `width`, but strokes must keep their drawn weight in CSS px.
