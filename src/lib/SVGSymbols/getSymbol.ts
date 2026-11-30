@@ -74,47 +74,20 @@ export const SYMBOL_NAMES = [
 export type SymbolName = (typeof SYMBOL_NAMES)[number];
 
 /**
- * Where the tip of a symbol that points somewhere is, per size file: `[viewBox width, viewBox
- * height, tip x, tip y]`, all in that file's own viewBox units. The pin and arrow point down, so
- * their tip is at the bottom, not the middle. The tip is the end of the drawn shape (the white
- * outline is ignored). The padding below the tip differs from file to file, so each is measured
- * from its SVG: re-check these if the artwork changes. Symbols not listed here are centred.
+ * viewBox height of each size file (Size=1 … Size=4) for the symbols that point down. The tip is at
+ * the bottom of the artwork, just inside the white outline. Re-check these if the artwork changes.
+ * Symbols not listed here are centred.
  */
-const TIPS: Partial<
-	Record<
-		SymbolName,
-		Record<'fill' | 'stroke', Record<SizeKey, readonly [number, number, number, number]>>
-	>
-> = {
-	pin: {
-		fill: {
-			1: [12, 16, 6, 14.3838],
-			2: [14, 19, 7, 17.0605],
-			3: [18, 24, 9, 22.4141],
-			4: [22, 29, 11, 27.7676]
-		},
-		stroke: {
-			1: [12, 15, 5.5, 11.5],
-			2: [14, 18, 7.0132, 14.4979],
-			3: [18, 23, 9.0469, 19.8781],
-			4: [22, 29, 11.0688, 25.6008]
-		}
-	},
-	arrow: {
-		fill: {
-			1: [12, 15, 6, 13.5],
-			2: [17, 19, 8.0547, 17.5729],
-			3: [23, 27, 11.0498, 25.0569],
-			4: [27, 33, 13.5, 31.3232]
-		},
-		stroke: {
-			1: [12, 14, 6, 12],
-			2: [16, 18, 7.5552, 15.8875],
-			3: [22, 26, 10.5508, 23.375],
-			4: [26, 32, 13.001, 29.5]
-		}
-	}
+const POINTER_HEIGHTS: Partial<Record<SymbolName, Record<'fill' | 'stroke', readonly number[]>>> = {
+	pin: { fill: [16, 19, 24, 29], stroke: [15, 18, 23, 29] },
+	arrow: { fill: [15, 19, 27, 33], stroke: [14, 18, 26, 32] }
 };
+
+/**
+ * The white outline below the tip, in viewBox units. It really ranges from about 1 to 3.5 (wider
+ * under a sharp point and on the stroke variants), but a fixed value is within a pixel or two.
+ */
+const OUTLINE_WIDTH = 1;
 
 export interface GetSymbolOptions {
 	/** Symbol name, e.g. 'circle'. */
@@ -153,24 +126,20 @@ const symbolFileName = (index: number, variant: 'fill' | 'stroke', size: SizeKey
 /**
  * Where a symbol points, as fractions (0 to 1) of the square image `getSymbol` returns, from its
  * top left. A circle is `{ x: 0.5, y: 0.5 }`. The pin and arrow point down, so their tip is near
- * the bottom. Use it to put the tip, not the middle, on a map coordinate. It allows for the
- * symbol being centred in the square, and uses the same size file `getSymbol` would for `width`.
+ * the bottom. Use it to put the tip, not the middle, on a map coordinate. It uses the same size
+ * file `getSymbol` would for `width`.
  */
 export function getSymbolAnchor({
 	name,
 	variant = 'fill',
 	width = 16
 }: Pick<GetSymbolOptions, 'name' | 'variant' | 'width'>): { x: number; y: number } {
-	const tip = TIPS[name]?.[variant][closestSize(width)];
-	if (!tip) return { x: 0.5, y: 0.5 };
+	const height = POINTER_HEIGHTS[name]?.[variant][closestSize(width) - 1];
+	if (!height) return { x: 0.5, y: 0.5 };
 
-	const [boxWidth, boxHeight, tipX, tipY] = tip;
-	// The artwork is scaled to fit the square and centred, so the shorter side has space either end.
-	const scale = 1 / Math.max(boxWidth, boxHeight);
-	return {
-		x: (1 - boxWidth * scale) / 2 + tipX * scale,
-		y: (1 - boxHeight * scale) / 2 + tipY * scale
-	};
+	// Pointing symbols are taller than wide, so they fill the square's height: the bottom of the
+	// artwork is the bottom of the square, and the tip sits one outline width above it.
+	return { x: 0.5, y: 1 - OUTLINE_WIDTH / height };
 }
 
 /**
