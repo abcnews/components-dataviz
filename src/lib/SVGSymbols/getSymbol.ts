@@ -73,14 +73,26 @@ export const SYMBOL_NAMES = [
 
 export type SymbolName = (typeof SYMBOL_NAMES)[number];
 
+interface PointerArtwork {
+	/** viewBox height of each size file (Size=1 … Size=4). */
+	heights: readonly number[];
+	/** stroke-width of the widest (outer) outline in the file. */
+	outlineStrokeWidth: number;
+}
+
 /**
- * viewBox height of each size file (Size=1 … Size=4) for the symbols that point down. The tip is at
- * the bottom of the artwork, just inside the white outline. Re-check these if the artwork changes.
- * Symbols not listed here are centred.
+ * The symbols that point down. The tip is at the bottom of the artwork, just inside the white
+ * outline. Re-check these if the artwork changes. Symbols not listed here are centred.
  */
-const POINTER_HEIGHTS: Partial<Record<SymbolName, Record<'fill' | 'stroke', readonly number[]>>> = {
-	pin: { fill: [16, 19, 24, 29], stroke: [15, 18, 23, 29] },
-	arrow: { fill: [15, 19, 27, 33], stroke: [14, 18, 26, 32] }
+const POINTERS: Partial<Record<SymbolName, Record<'fill' | 'stroke', PointerArtwork>>> = {
+	pin: {
+		fill: { heights: [16, 19, 24, 29], outlineStrokeWidth: 1 },
+		stroke: { heights: [15, 18, 23, 29], outlineStrokeWidth: 4 }
+	},
+	arrow: {
+		fill: { heights: [15, 19, 27, 33], outlineStrokeWidth: 4 },
+		stroke: { heights: [14, 18, 26, 32], outlineStrokeWidth: 4 }
+	}
 };
 
 /**
@@ -124,6 +136,38 @@ const symbolFileName = (index: number, variant: 'fill' | 'stroke', size: SizeKey
 };
 
 /**
+ * Extra viewBox space, in viewBox units on every side, so the outline isn't clipped at the edge.
+ *
+ * The Figma exports put the outer edge of the outline exactly on the viewBox edge. That's fine at
+ * 1:1, but `getSymbol` usually draws the artwork smaller than its viewBox (`width` is below the
+ * viewBox size, and tall pointers shrink to fit their height). With non-scaling-stroke the shapes
+ * shrink but the outline keeps its full width, so its outer half spills past the edge.
+ *
+ * At scale s (px per unit) the shape's edge sits (pad + half) × s px in from the edge, and the
+ * outline reaches `half` px out from it. Solving (pad + half) × s ≥ half, with
+ * s = width / (viewBoxSize + 2 × pad), gives the formula below. pixelRatio cancels out, since it
+ * multiplies both the output size and the stroke.
+ */
+export const outlinePadding = ({
+	outlineStrokeWidth,
+	viewBoxSize,
+	width
+}: {
+	/** stroke-width of the widest outline, in viewBox units. */
+	outlineStrokeWidth: number;
+	/** The larger of the viewBox width and height. */
+	viewBoxSize: number;
+	/** Rendered width in CSS px. */
+	width: number;
+}) => {
+	const half = outlineStrokeWidth / 2;
+	// Below this the outline alone is wider than the symbol, so no padding can make it fit.
+	const roomForShape = width - outlineStrokeWidth;
+	if (roomForShape <= 0) return 0;
+	return Math.max(0, (half * (viewBoxSize - width)) / roomForShape);
+};
+
+/**
  * Where a symbol points, as fractions (0 to 1) of the square image `getSymbol` returns, from its
  * top left. A circle is `{ x: 0.5, y: 0.5 }`. The pin and arrow point down, so their tip is near
  * the bottom. Use it to put the tip, not the middle, on a map coordinate. It uses the same size
@@ -134,12 +178,19 @@ export function getSymbolAnchor({
 	variant = 'fill',
 	width = 16
 }: Pick<GetSymbolOptions, 'name' | 'variant' | 'width'>): { x: number; y: number } {
-	const height = POINTER_HEIGHTS[name]?.[variant][closestSize(width) - 1];
-	if (!height) return { x: 0.5, y: 0.5 };
+	const pointer = POINTERS[name]?.[variant];
+	const height = pointer?.heights[closestSize(width) - 1];
+	if (!pointer || !height) return { x: 0.5, y: 0.5 };
 
-	// Pointing symbols are taller than wide, so they fill the square's height: the bottom of the
-	// artwork is the bottom of the square, and the tip sits one outline width above it.
-	return { x: 0.5, y: 1 - OUTLINE_WIDTH / height };
+	// Pointing symbols are taller than wide, so the padded viewBox fills the square's height. The
+	// tip sits one outline width above the bottom of the artwork, which is `pad` above the bottom
+	// of the square. This must use the same padding `getSymbol` adds.
+	const pad = outlinePadding({
+		outlineStrokeWidth: pointer.outlineStrokeWidth,
+		viewBoxSize: height,
+		width
+	});
+	return { x: 0.5, y: (pad + height - OUTLINE_WIDTH) / (height + 2 * pad) };
 }
 
 /**
@@ -176,13 +227,35 @@ export async function getSymbol({
 	svg.setAttribute('height', String(Math.round(width * scale)));
 
 	// vector-effect and stroke-width aren't inherited, so they're set on each shape element.
-	svg.querySelectorAll(SHAPE_SELECTOR).forEach((shape) => {
+	// Returns each stroke's drawn width, so the widest outline can be padded for below.
+	const drawnStrokeWidths = [...svg.querySelectorAll(SHAPE_SELECTOR)].flatMap((shape) => {
 		shape.setAttribute('vector-effect', 'non-scaling-stroke');
-		if (!shape.hasAttribute('stroke')) return;
+		if (!shape.hasAttribute('stroke')) return [];
 		// An SVG stroke with no stroke-width is 1 unit wide.
 		const drawnWidth = Number(shape.getAttribute('stroke-width') ?? 1);
 		shape.setAttribute('stroke-width', String(drawnWidth * scale));
+		return [drawnWidth];
 	});
+
+	// ─── Room for the outline ───────────────────────────────────────────────────
+	// Grow the viewBox on every side so the outline isn't clipped. See outlinePadding.
+	const [minX = 0, minY = 0, viewBoxWidth = width, viewBoxHeight = width] = (
+		svg.getAttribute('viewBox') ?? ''
+	)
+		.split(/[\s,]+/)
+		.filter(Boolean)
+		.map(Number);
+	const pad = outlinePadding({
+		outlineStrokeWidth: Math.max(0, ...drawnStrokeWidths),
+		viewBoxSize: Math.max(viewBoxWidth, viewBoxHeight),
+		width
+	});
+	if (pad > 0) {
+		svg.setAttribute(
+			'viewBox',
+			[minX - pad, minY - pad, viewBoxWidth + 2 * pad, viewBoxHeight + 2 * pad].join(' ')
+		);
+	}
 
 	return new XMLSerializer().serializeToString(svg);
 }
